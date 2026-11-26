@@ -46,7 +46,7 @@ index 1f648131..0760ca5c 100644
  
          let (viewport_size, state) = if should_resize {
              let movie_width = swf_header.stage_size().width().to_pixels();
-@@ -1476,7 +1476,28 @@ impl MainWindow {
+@@ -1476,7 +1476,38 @@ impl MainWindow {
          }
      }
  
@@ -66,6 +66,16 @@ index 1f648131..0760ca5c 100644
 +        }
 +    }
 +
++    /// Skua build: suspends GPU rendering when the tab is hidden or headless,
++    /// while keeping AVM2 ticking and bridge RPCs running at full speed.
++    fn set_skua_visible(&mut self, visible: bool) {
++        self.occluded = !visible;
++        if visible {
++            self.frame_since_render = true;
++            self.gui.window().request_redraw();
++        }
++    }
++
      fn about_to_wait(&mut self, gilrs: Option<&mut Gilrs>) {
 +        if crate::skua::active() {
 +            crate::skua::rearm();
@@ -75,24 +85,27 @@ index 1f648131..0760ca5c 100644
          if let Some(Event { event, .. }) = gilrs.and_then(|gilrs| gilrs.next_event()) {
              match event {
                  EventType::ButtonPressed(button, _) => {
-@@ -2199,6 +2220,8 @@ impl ApplicationHandler<RuffleEvent> for App {
+@@ -2199,6 +2230,11 @@ impl ApplicationHandler<RuffleEvent> for App {
                  }
              }
  
 +            (Some(main_window), RuffleEvent::SkuaWake) => main_window.run_skua_calls(),
++            (Some(main_window), RuffleEvent::SkuaVisible(visible)) => {
++                main_window.set_skua_visible(visible);
++            }
 +
              (Some(main_window), RuffleEvent::MugetsuSetting(setting)) => {
                  main_window.apply_setting(setting);
              }
 diff --git a/desktop/src/cli.rs b/desktop/src/cli.rs
-index ff02b243..9341769d 100644
+index ff02b243..535384c7 100644
 --- a/desktop/src/cli.rs
 +++ b/desktop/src/cli.rs
 @@ -217,6 +217,10 @@ pub struct Opt {
      #[clap(long)]
      pub no_gui: bool,
  
-+    /// Skua build: address (host:port) of Bonxie's bridge, see `skua.rs`.
++    /// Skua build: address (`unix:///path` or loopback `host:port`) of Bonxie's bridge, see `skua.rs`.
 +    #[clap(long)]
 +    pub skua_bridge: Option<String>,
 +
@@ -103,21 +116,24 @@ diff --git a/desktop/src/custom_event.rs b/desktop/src/custom_event.rs
 index 21a5128a..d51ad033 100644
 --- a/desktop/src/custom_event.rs
 +++ b/desktop/src/custom_event.rs
-@@ -46,6 +46,9 @@ pub enum RuffleEvent {
+@@ -46,6 +46,12 @@ pub enum RuffleEvent {
      /// AQW build: something to tell the player in the game window (a new version, tips).
      MugetsuNotice(crate::mugetsu::Notice),
  
 +    /// Skua build: Bonxie sent calls to run (see `skua::take_calls`).
 +    SkuaWake,
 +
++    /// Skua build: Bonxie hid/showed this tab (suspends GPU rendering while hidden/headless).
++    SkuaVisible(bool),
++
      /// The movie wants to open a dialog.
      OpenDialog(DialogDescriptor),
  
 diff --git a/desktop/src/gui/controller.rs b/desktop/src/gui/controller.rs
-index 3a1eb170..c06ed6c9 100644
+index 759558ed..33b4f6da 100644
 --- a/desktop/src/gui/controller.rs
 +++ b/desktop/src/gui/controller.rs
-@@ -182,7 +182,9 @@ impl GuiController {
+@@ -185,7 +185,9 @@ impl GuiController {
              },
          );
          tracing::info!("Detailed shapes are tessellated for at least {shape_min_px} px");
@@ -128,17 +144,6 @@ index 3a1eb170..c06ed6c9 100644
          #[cfg(windows)]
          if crate::mugetsu::plays_aqw() {
              crate::windows::add_graphics_menu(&window, event_loop.clone());
-@@ -830,6 +832,10 @@ fn present_frame(
-             surface_texture
-         }
-         state @ (wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated) => {
-+            if crate::skua::active() && matches!(state, wgpu::CurrentSurfaceTexture::Lost) {
-+                tracing::info!("Skua surface lost (host window closed), exiting");
-+                std::process::exit(0);
-+            }
-             // Reconfigure the surface if lost or outdated.
-             // Some sources suggest ignoring `Outdated` and waiting for the next frame,
-             // but I suspect this advice is related explicitly to resizing,
 diff --git a/desktop/src/main.rs b/desktop/src/main.rs
 index d8e56d2b..5ff95758 100644
 --- a/desktop/src/main.rs
@@ -180,7 +185,7 @@ index d8e56d2b..5ff95758 100644
          if (flag == "--no-gui" && gui) || given(flag) || short.is_some_and(given) {
              continue;
 diff --git a/desktop/src/mugetsu.rs b/desktop/src/mugetsu.rs
-index 557a8a77..ffe38879 100644
+index e2b78f00..59ae52ae 100644
 --- a/desktop/src/mugetsu.rs
 +++ b/desktop/src/mugetsu.rs
 @@ -10,7 +10,7 @@ use winit::window::Window;
@@ -201,7 +206,7 @@ index 557a8a77..ffe38879 100644
  pub fn exe_flag(name: &str) -> bool {
      // Also `name.txt`: Windows hides extensions, so a "new text document" renamed to `name`
      // is really `name.txt`.
-@@ -1538,7 +1538,8 @@ pub fn spawn_update_check(
+@@ -1564,7 +1564,8 @@ pub fn spawn_update_check(
              };
              // `RUFFLE_TEST_UPDATE_FROM=0.9` pretends to be that version (testing).
              let current = std::env::var("RUFFLE_TEST_UPDATE_FROM").unwrap_or(VERSION.to_string());
@@ -229,14 +234,14 @@ index 899a4465..dffef2b3 100644
              }));
 diff --git a/desktop/src/skua.rs b/desktop/src/skua.rs
 new file mode 100644
-index 00000000..9e050de1
+index 00000000..a2e7d004
 --- /dev/null
 +++ b/desktop/src/skua.rs
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,425 @@
 +//! Skua build: lets Bonxie drive the game and show it inside its own window.
 +//!
-+//! With `--skua-bridge 127.0.0.1:port` the player connects to Bonxie over loopback TCP and both
-+//! sides send one JSON object per line:
++//! With `--skua-bridge unix:///path` or `--skua-bridge 127.0.0.1:port` the player connects to Bonxie
++//! and both sides send one JSON object per line:
 +//!
 +//! - Bonxie -> player: `{"id":1,"name":"isLoggedIn","args":[]}` calls an `ExternalInterface`
 +//!   callback of the movie, answered with `{"id":1,"r":...}`.
@@ -253,7 +258,10 @@ index 00000000..9e050de1
 +use serde_json::{Map, Number, Value as Json, json};
 +use std::collections::VecDeque;
 +use std::io::{BufRead, BufReader, Write};
++#[cfg(not(unix))]
 +use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
++#[cfg(unix)]
++use std::os::unix::net::UnixStream;
 +use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::{Mutex, OnceLock};
 +use winit::event_loop::EventLoopProxy;
@@ -265,8 +273,13 @@ index 00000000..9e050de1
 +    pub args: Vec<ExternalValue>,
 +}
 +
++#[cfg(unix)]
++type BridgeStream = UnixStream;
++#[cfg(not(unix))]
++type BridgeStream = TcpStream;
++
 +static ACTIVE: AtomicBool = AtomicBool::new(false);
-+static WRITER: OnceLock<Mutex<TcpStream>> = OnceLock::new();
++static WRITER: OnceLock<Mutex<BridgeStream>> = OnceLock::new();
 +static CALLS: Mutex<VecDeque<SkuaCall>> = Mutex::new(VecDeque::new());
 +/// Whether a `SkuaWake` is posted or the main thread will look at `CALLS` anyway.
 +///
@@ -286,6 +299,7 @@ index 00000000..9e050de1
 +    ACTIVE.load(Ordering::Relaxed)
 +}
 +
++#[cfg(not(unix))]
 +fn parse_loopback_addrs(addr: &str) -> std::io::Result<Vec<SocketAddr>> {
 +    let addrs: Vec<SocketAddr> = if let Ok(sock) = addr.parse::<SocketAddr>() {
 +        vec![sock]
@@ -313,13 +327,23 @@ index 00000000..9e050de1
 +    Ok(addrs)
 +}
 +
++#[cfg(unix)]
++fn parse_unix_socket_path(addr: &str) -> std::io::Result<&str> {
++    let path = addr.strip_prefix("unix://").unwrap_or(addr);
++    if path.is_empty() || !std::path::Path::new(path).is_absolute() {
++        return Err(std::io::Error::new(
++            std::io::ErrorKind::PermissionDenied,
++            format!("Skua bridge unix socket path must be absolute, got {addr}"),
++        ));
++    }
++    Ok(path)
++}
++
 +/// Connects to Bonxie (once; later movies reuse the connection) and starts reading its calls.
 +pub fn connect(addr: &str, event_loop: EventLoopProxy<RuffleEvent>) -> std::io::Result<()> {
 +    if WRITER.get().is_some() {
 +        return Ok(());
 +    }
-+
-+    let addrs = parse_loopback_addrs(addr)?;
 +
 +    #[cfg(target_os = "linux")]
 +    {
@@ -336,17 +360,36 @@ index 00000000..9e050de1
 +            prctl(1, 9, 0, 0, 0); // PR_SET_PDEATHSIG, SIGKILL
 +        }
 +    }
-+    let stream = TcpStream::connect(addrs.as_slice())?;
-+    if !stream.peer_addr()?.ip().is_loopback() {
-+        return Err(std::io::Error::new(
-+            std::io::ErrorKind::PermissionDenied,
-+            "Skua bridge peer is not loopback",
-+        ));
-+    }
-+    stream.set_nodelay(true)?;
++
++    #[cfg(unix)]
++    let stream = {
++        let path = parse_unix_socket_path(addr)?;
++        UnixStream::connect(path)?
++    };
++
++    #[cfg(not(unix))]
++    let stream = {
++        let addrs = parse_loopback_addrs(addr)?;
++        let stream = TcpStream::connect(addrs.as_slice())?;
++        if !stream.peer_addr()?.ip().is_loopback() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::PermissionDenied,
++                "Skua bridge peer is not loopback",
++            ));
++        }
++        stream.set_nodelay(true)?;
++        stream
++    };
++
 +    let reader = BufReader::new(stream.try_clone()?);
 +    let _ = WRITER.set(Mutex::new(stream));
++    spawn_reader_thread(reader, event_loop)
++}
 +
++fn spawn_reader_thread<R: std::io::Read + Send + 'static>(
++    reader: BufReader<R>,
++    event_loop: EventLoopProxy<RuffleEvent>,
++) -> std::io::Result<()> {
 +    std::thread::Builder::new()
 +        .name("skua bridge".to_string())
 +        .spawn(move || {
@@ -360,12 +403,31 @@ index 00000000..9e050de1
 +                    if event_loop.send_event(RuffleEvent::MugetsuSetting(setting)).is_err() {
 +                        return;
 +                    }
++                } else if let Some(visible) = parse_visible(&msg) {
++                    if event_loop.send_event(RuffleEvent::SkuaVisible(visible)).is_err() {
++                        return;
++                    }
 +                } else if let Some(call) = parse_call_json(&msg) {
 +                    lock(&CALLS).push_back(call);
 +                    if !WAKE_PENDING.swap(true, Ordering::AcqRel)
 +                        && event_loop.send_event(RuffleEvent::SkuaWake).is_err()
 +                    {
 +                        return;
++                    }
++                } else if let Some(items) = msg.get("batch").and_then(Json::as_array) {
++                    let mut parsed = Vec::with_capacity(items.len());
++                    for item in items {
++                        if let Some(call) = parse_call_json(item) {
++                            parsed.push(call);
++                        }
++                    }
++                    if !parsed.is_empty() {
++                        lock(&CALLS).extend(parsed);
++                        if !WAKE_PENDING.swap(true, Ordering::AcqRel)
++                            && event_loop.send_event(RuffleEvent::SkuaWake).is_err()
++                        {
++                            return;
++                        }
 +                    }
 +                } else {
 +                    tracing::warn!("Skua bridge: bad message {line}");
@@ -391,6 +453,13 @@ index 00000000..9e050de1
 +            _ => Vec::new(),
 +        },
 +    })
++}
++
++fn parse_visible(msg: &Json) -> Option<bool> {
++    if msg.get("input")?.as_str()? != "visible" {
++        return None;
++    }
++    msg.get("visible")?.as_bool()
 +}
 +
 +fn parse_mugetsu_setting(msg: &Json) -> Option<crate::mugetsu::Setting> {
@@ -537,6 +606,7 @@ index 00000000..9e050de1
 +        assert!(parse_call("not json").is_none());
 +    }
 +
++    #[cfg(not(unix))]
 +    #[test]
 +    fn bridge_requires_loopback() {
 +        assert_eq!(
@@ -551,5 +621,45 @@ index 00000000..9e050de1
 +            let err = parse_loopback_addrs(rejected).unwrap_err();
 +            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{rejected}");
 +        }
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn parses_unix_socket_paths() {
++        assert_eq!(
++            parse_unix_socket_path("unix:///run/user/1000/bridge.sock").unwrap(),
++            "/run/user/1000/bridge.sock"
++        );
++        assert_eq!(
++            parse_unix_socket_path("/tmp/bridge.sock").unwrap(),
++            "/tmp/bridge.sock"
++        );
++        for rejected in ["127.0.0.1:41234", "unix://relative.sock", ""] {
++            let err = parse_unix_socket_path(rejected).unwrap_err();
++            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{rejected}");
++        }
++    }
++
++    #[test]
++    fn parses_batch_calls() {
++        let msg: Json = serde_json::from_str(
++            r#"{"batch":[{"id":1,"name":"isLoggedIn","args":[]},{"id":2,"name":"getGameObject","args":["world.strFrame"]}]}"#,
++        )
++        .unwrap();
++        let items = msg.get("batch").and_then(Json::as_array).unwrap();
++        let calls: Vec<SkuaCall> = items.iter().filter_map(parse_call_json).collect();
++        assert_eq!(calls.len(), 2);
++        assert_eq!((calls[0].id, calls[0].name.as_str()), (1, "isLoggedIn"));
++        assert_eq!((calls[1].id, calls[1].name.as_str()), (2, "getGameObject"));
++    }
++
++    #[test]
++    fn parses_visible_input() {
++        let hide: Json = serde_json::from_str(r#"{"input":"visible","visible":false}"#).unwrap();
++        let show: Json = serde_json::from_str(r#"{"input":"visible","visible":true}"#).unwrap();
++        let other: Json = serde_json::from_str(r#"{"input":"focus","focused":false}"#).unwrap();
++        assert_eq!(parse_visible(&hide), Some(false));
++        assert_eq!(parse_visible(&show), Some(true));
++        assert_eq!(parse_visible(&other), None);
 +    }
 +}
