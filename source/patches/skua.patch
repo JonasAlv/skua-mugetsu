@@ -46,7 +46,7 @@ index 1f648131..0760ca5c 100644
  
          let (viewport_size, state) = if should_resize {
              let movie_width = swf_header.stage_size().width().to_pixels();
-@@ -1476,7 +1476,38 @@ impl MainWindow {
+@@ -1476,7 +1476,45 @@ impl MainWindow {
          }
      }
  
@@ -76,6 +76,13 @@ index 1f648131..0760ca5c 100644
 +        }
 +    }
 +
++    /// Skua build: hard-mutes audio processing (pauses OS audio stream & skips decoding).
++    fn set_skua_muted(&mut self, muted: bool) {
++        if let Some(player) = self.player.get().as_mut() {
++            player.audio_mut().set_skua_muted(muted);
++        }
++    }
++
      fn about_to_wait(&mut self, gilrs: Option<&mut Gilrs>) {
 +        if crate::skua::active() {
 +            crate::skua::rearm();
@@ -85,13 +92,16 @@ index 1f648131..0760ca5c 100644
          if let Some(Event { event, .. }) = gilrs.and_then(|gilrs| gilrs.next_event()) {
              match event {
                  EventType::ButtonPressed(button, _) => {
-@@ -2199,6 +2230,11 @@ impl ApplicationHandler<RuffleEvent> for App {
+@@ -2199,6 +2237,14 @@ impl ApplicationHandler<RuffleEvent> for App {
                  }
              }
  
 +            (Some(main_window), RuffleEvent::SkuaWake) => main_window.run_skua_calls(),
 +            (Some(main_window), RuffleEvent::SkuaVisible(visible)) => {
 +                main_window.set_skua_visible(visible);
++            }
++            (Some(main_window), RuffleEvent::SkuaMuted(muted)) => {
++                main_window.set_skua_muted(muted);
 +            }
 +
              (Some(main_window), RuffleEvent::MugetsuSetting(setting)) => {
@@ -116,7 +126,7 @@ diff --git a/desktop/src/custom_event.rs b/desktop/src/custom_event.rs
 index 21a5128a..d51ad033 100644
 --- a/desktop/src/custom_event.rs
 +++ b/desktop/src/custom_event.rs
-@@ -46,6 +46,12 @@ pub enum RuffleEvent {
+@@ -46,6 +46,15 @@ pub enum RuffleEvent {
      /// AQW build: something to tell the player in the game window (a new version, tips).
      MugetsuNotice(crate::mugetsu::Notice),
  
@@ -125,6 +135,9 @@ index 21a5128a..d51ad033 100644
 +
 +    /// Skua build: Bonxie hid/showed this tab (suspends GPU rendering while hidden/headless).
 +    SkuaVisible(bool),
++
++    /// Skua build: Bonxie muted/unmuted this tab (pauses CPAL audio stream and skips sound decoding).
++    SkuaMuted(bool),
 +
      /// The movie wants to open a dialog.
      OpenDialog(DialogDescriptor),
@@ -237,7 +250,7 @@ new file mode 100644
 index 00000000..a2e7d004
 --- /dev/null
 +++ b/desktop/src/skua.rs
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,436 @@
 +//! Skua build: lets Bonxie drive the game and show it inside its own window.
 +//!
 +//! With `--skua-bridge unix:///path` or `--skua-bridge 127.0.0.1:port` the player connects to Bonxie
@@ -407,6 +420,10 @@ index 00000000..a2e7d004
 +                    if event_loop.send_event(RuffleEvent::SkuaVisible(visible)).is_err() {
 +                        return;
 +                    }
++                } else if let Some(muted) = parse_muted(&msg) {
++                    if event_loop.send_event(RuffleEvent::SkuaMuted(muted)).is_err() {
++                        return;
++                    }
 +                } else if let Some(call) = parse_call_json(&msg) {
 +                    lock(&CALLS).push_back(call);
 +                    if !WAKE_PENDING.swap(true, Ordering::AcqRel)
@@ -460,6 +477,13 @@ index 00000000..a2e7d004
 +        return None;
 +    }
 +    msg.get("visible")?.as_bool()
++}
++
++fn parse_muted(msg: &Json) -> Option<bool> {
++    if msg.get("input")?.as_str()? != "muted" {
++        return None;
++    }
++    msg.get("muted")?.as_bool()
 +}
 +
 +fn parse_mugetsu_setting(msg: &Json) -> Option<crate::mugetsu::Setting> {
@@ -663,3 +687,120 @@ index 00000000..a2e7d004
 +        assert_eq!(parse_visible(&other), None);
 +    }
 +}
+diff --git a/core/src/backend/audio.rs b/core/src/backend/audio.rs
+index 00000000..11111111 100644
+--- a/core/src/backend/audio.rs
++++ b/core/src/backend/audio.rs
+@@ -97,6 +97,9 @@ pub enum RegisterError {
+ pub trait AudioBackend: Any {
+     fn play(&mut self);
+     fn pause(&mut self);
++
++    /// Skua build: hard-mutes audio processing (pauses OS stream and skips sound decoding).
++    fn set_skua_muted(&mut self, _muted: bool) {}
+ 
+     /// Registers an sound embedded in an SWF.
+     fn register_sound(&mut self, swf_sound: &swf::Sound) -> Result<SoundHandle, RegisterError>;
+diff --git a/core/src/backend/audio/mixer.rs b/core/src/backend/audio/mixer.rs
+index 00000000..11111111 100644
+--- a/core/src/backend/audio/mixer.rs
++++ b/core/src/backend/audio/mixer.rs
+@@ -6,7 +6,7 @@ use crate::backend::audio::{DecodeError, RegisterError};
+ use crate::tag_utils::SwfSlice;
+ use ruffle_common::buffer::Substream;
+ use ruffle_common::duration::FloatDuration;
+-use slotmap::SlotMap;
++use slotmap::{Key, SlotMap};
+ use std::io::Cursor;
+ use std::sync::{Arc, Mutex, RwLock};
+ use swf::AudioCompression;
+@@ -73,6 +73,9 @@ pub struct AudioMixer {
+ 
+     /// The last two windows of output samples.
+     output_memory: Arc<RwLock<CircBuf>>,
++
++    /// Skua build: when true, stops all sounds and skips creating new decoders.
++    skua_muted: bool,
+ }
+ 
+ /// An audio stream.
+@@ -249,8 +252,20 @@ impl AudioMixer {
+             num_output_channels,
+             output_sample_rate,
+             output_memory: Arc::new(RwLock::new(CircBuf::new())),
++            skua_muted: false,
+         }
+     }
++
++    pub fn is_skua_muted(&self) -> bool {
++        self.skua_muted
++    }
++
++    pub fn set_skua_muted(&mut self, muted: bool) {
++        self.skua_muted = muted;
++        if muted {
++            self.stop_all_sounds();
++        }
++    }
+ 
+     /// Creates a proxy that may be sent to a different thread.
+     pub fn proxy(&self) -> AudioMixerProxy {
+@@ -562,6 +577,9 @@ impl AudioMixer {
+         clip_data: SwfSlice,
+         stream_info: &swf::SoundStreamHead,
+     ) -> Result<SoundInstanceHandle, DecodeError> {
++        if self.skua_muted {
++            return Ok(SoundInstanceHandle::null());
++        }
+         // The audio data for stream sounds is distributed among the frames of a
+         // movie clip. The stream tag reader will parse through the SWF and
+         // feed the decoder audio data on the fly.
+@@ -583,6 +601,9 @@ impl AudioMixer {
+         sound_handle: SoundHandle,
+         settings: &swf::SoundInfo,
+     ) -> Result<SoundInstanceHandle, DecodeError> {
++        if self.skua_muted {
++            return Ok(SoundInstanceHandle::null());
++        }
+         let sound = &self.sounds[sound_handle];
+         let data = Cursor::new(ArcAsRef(Arc::clone(&sound.data)));
+         // Create a stream that decodes and resamples the sound.
+@@ -614,6 +635,9 @@ impl AudioMixer {
+         stream_data: Substream,
+         stream_info: &SoundStreamInfo,
+     ) -> Result<SoundInstanceHandle, DecodeError> {
++        if self.skua_muted {
++            return Ok(SoundInstanceHandle::null());
++        }
+         // The audio data for substream sounds is already de-multiplexed by the
+         // caller. The substream tag reader will feed the decoder audio data
+         // from each chunk.
+diff --git a/frontend-utils/src/backends/audio.rs b/frontend-utils/src/backends/audio.rs
+index 00000000..11111111 100644
+--- a/frontend-utils/src/backends/audio.rs
++++ b/frontend-utils/src/backends/audio.rs
+@@ -99,11 +99,23 @@ impl AudioBackend for CpalAudioBackend {
+     impl_audio_mixer_backend!(mixer);
+ 
+     fn play(&mut self) {
++        if self.mixer.is_skua_muted() {
++            return;
++        }
+         self.stream.play().expect("Error trying to resume CPAL audio stream. This feature may not be supported by your audio device.");
+     }
+ 
+     fn pause(&mut self) {
+         self.stream.pause().expect("Error trying to pause CPAL audio stream. This feature may not be supported by your audio device.");
+     }
++
++    fn set_skua_muted(&mut self, muted: bool) {
++        self.mixer.set_skua_muted(muted);
++        if muted {
++            let _ = self.stream.pause();
++        } else {
++            let _ = self.stream.play();
++        }
++    }
+ }
+ 
+ fn get_suitable_output_device(
