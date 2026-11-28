@@ -92,7 +92,18 @@ index 1f648131..0760ca5c 100644
          if let Some(Event { event, .. }) = gilrs.and_then(|gilrs| gilrs.next_event()) {
              match event {
                  EventType::ButtonPressed(button, _) => {
-@@ -2199,6 +2237,14 @@ impl ApplicationHandler<RuffleEvent> for App {
+@@ -2098,6 +2136,10 @@ impl ApplicationHandler<RuffleEvent> for App {
+                 .with_title(crate::window_title()) // AQW build
+                 .with_window_icon(Some(icon))
+                 .with_min_inner_size(min_window_size);
++
++            if crate::skua::active() {
++                window_attributes = window_attributes.with_decorations(false);
++            }
+ 
+             #[cfg(target_os = "linux")]
+             {
+@@ -2199,6 +2241,14 @@ impl ApplicationHandler<RuffleEvent> for App {
                  }
              }
  
