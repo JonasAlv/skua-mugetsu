@@ -14736,7 +14736,7 @@ index fce1e4dc01664b33e6592de7a176f5715f6785e1..9299b42fc8b97dcaea6547ce9d5e9e07
          self.renderer
              .submit_frame(background_color, commands, cache_draws);
  
-@@ -2087,3 +2410,24 @@ impl Player {
+@@ -2087,4 +2410,24 @@ impl Player {
          self.needs_render = false;
      }
 +
@@ -14759,7 +14759,7 @@ index fce1e4dc01664b33e6592de7a176f5715f6785e1..9299b42fc8b97dcaea6547ce9d5e9e07
 +        });
 +        self.needs_render = false;
 +    }
-+
+ 
      /// The current frame of the main timeline, if available.
 @@ -2373,6 +2696,9 @@ impl Player {
              let rval = func(context);
