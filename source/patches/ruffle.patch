@@ -14736,6 +14736,31 @@ index fce1e4dc01664b33e6592de7a176f5715f6785e1..9299b42fc8b97dcaea6547ce9d5e9e07
          self.renderer
              .submit_frame(background_color, commands, cache_draws);
  
+@@ -2087,4 +2410,24 @@ impl Player {
+         self.needs_render = false;
+     }
++
++    /// AQW build: while minimized or occluded, GPU rendering is skipped, so Flash's
++    /// `Event.RENDER` (`stage.invalidate()`) and font cache sweeps would otherwise never run
++    /// for hours and pile up presentation state. Flush them cheaply without walking/drawing.
++    pub fn flush_occluded_frame(&mut self) {
++        let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
++        if invalidated {
++            self.update(|context| {
++                let stage = context.stage;
++                stage.broadcast_render(context);
++            });
++        }
++        if crate::frame_lifecycle::early_scripts::waiting() {
++            self.update(|_| {});
++        }
++        self.enter_arena_mut(|_, gc_root, _| {
++            gc_root.library.sweep_font_caches();
++        });
++        self.needs_render = false;
++    }
+ 
+     /// The current frame of the main timeline, if available.
 @@ -2373,6 +2696,9 @@ impl Player {
              let rval = func(context);
  
@@ -18756,6 +18781,14 @@ index a8bcdf4aed0267c6bc5c8f892e6cef3870bb0b50..1f648131aaf05071feaef7116f14d4ee
                      });
                  }
                  self.gui.window().request_redraw();
+@@ -100,6 +1045,7 @@ impl MainWindow {
+                 self.occluded = occluded;
+                 if !occluded {
+                     // Nothing repaints us on its own if the movie is paused.
++                    self.frame_since_render = true;
+                     self.gui.window().request_redraw();
+                 }
+             }
 @@ -106,6 +1052,10 @@ impl MainWindow {
                  if self.gui.is_context_menu_visible() {
                      return;
@@ -19108,7 +19141,7 @@ index a8bcdf4aed0267c6bc5c8f892e6cef3870bb0b50..1f648131aaf05071feaef7116f14d4ee
                      }
                  }
                  _ => {}
-@@ -385,51 +1502,483 @@ impl MainWindow {
+@@ -385,51 +1502,487 @@ impl MainWindow {
          // We should look at changing our tick to happen somewhere else if we see any behavioural problems.
          if matches!(self.loaded, LoadingState::Loaded) {
              let new_time = Instant::now();
@@ -19164,6 +19197,7 @@ index a8bcdf4aed0267c6bc5c8f892e6cef3870bb0b50..1f648131aaf05071feaef7116f14d4ee
 +                let frame_cost_ms = &mut self.frame_cost_ms;
 +                let test_hooks = &mut self.test_hooks;
 +                let events = &self.event_loop_proxy;
++                let is_hidden = self.minimized || self.occluded;
                  self.next_frame_time = self.player.get().map(|mut player| {
 +                    let frames_before = player.frames_run();
 +                    let timers_before = ruffle_render_wgpu::perf_counters::timers::snapshot();
@@ -19172,6 +19206,9 @@ index a8bcdf4aed0267c6bc5c8f892e6cef3870bb0b50..1f648131aaf05071feaef7116f14d4ee
                      player.tick(dt);
 +                    if player.frames_run() != frames_before {
 +                        *frame_since_render = true;
++                        if is_hidden {
++                            player.flush_occluded_frame();
++                        }
 +                        let frame_ms = new_time.elapsed().as_secs_f64() * 1000.0;
 +                        test_hooks.frame(frame_ms);
 +                        // One-off slow frames, e.g. a room loading, count at most 3x the
