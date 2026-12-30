@@ -159,13 +159,8 @@ jobs:
                 -e "s/LINUX_SHA_PLACEHOLDER/$LINUX_V3_SHA/g" \
                 -e "s/LINUX_V2_SHA_PLACEHOLDER/$LINUX_V2_SHA/g" "$notes" > notes.md
           else
-            cat > notes.md <<EOF
-          Mugetsu $VERSION (Linux Skua build).
-
-          ### SHA-256
-          - \`linux-x86-64-v3.tar.gz\`: \`$LINUX_V3_SHA\`
-          - \`linux-x86-64-v2.tar.gz\`: \`$LINUX_V2_SHA\`
-          EOF
+            printf 'Mugetsu %s (Linux Skua build).\n\n### SHA-256\n- `linux-x86-64-v3.tar.gz`: `%s`\n- `linux-x86-64-v2.tar.gz`: `%s`\n' \
+              "$VERSION" "$LINUX_V3_SHA" "$LINUX_V2_SHA" > notes.md
           fi
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             gh release upload "v$VERSION" release/* --clobber
