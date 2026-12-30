@@ -29,9 +29,10 @@ The resulting binary is: source/build/out/Mugetsu
 
 Environment:
   MUGETSU_RUFFLE_REMOTE    Ruffle git remote or local clone
-  MUGETSU_CRATES_DIR       directory containing wgpu-core-30.0.1,
-                           wgpu-hal-30.0.1, gc-arena-0.7.0,
-                           lyon_path-1.0.7 and lyon_algorithms-1.0.5
+  MUGETSU_CRATES_DIR       directory containing wgpu-core-30.0.2,
+                           wgpu-hal-30.0.2, gc-arena-0.7.0,
+                           lyon_path-1.0.7, lyon_algorithms-1.0.5
+                           and gpu-allocator-0.28.0
   MUGETSU_TARGET_CPU       CPU level to build for (default: x86-64-v3, needs AVX2)
   MUGETSU_TARGET_FEATURES  extra CPU features, e.g. +avx,+fma,+f16c
 USAGE
@@ -68,13 +69,14 @@ run git -C "$ruffle" apply --whitespace=nowarn "$root/patches/ruffle.patch"
 # Skua build: the bridge to VibeSkua and drawing inside its window (desktop/src/skua.rs).
 run git -C "$ruffle" apply --whitespace=nowarn "$root/patches/skua.patch"
 
-# 3. The five libraries Mugetsu changes, from crates.io, patched into ruffle/patches/.
+# 3. The six libraries Mugetsu changes, from crates.io, patched into ruffle/patches/.
 crates=(
-    "wgpu-core:30.0.1"
-    "wgpu-hal:30.0.1"
+    "wgpu-core:30.0.2"
+    "wgpu-hal:30.0.2"
     "gc-arena:0.7.0"
     "lyon_path:1.0.7"
     "lyon_algorithms:1.0.5"
+    "gpu-allocator:0.28.0"
 )
 mkdir -p "$ruffle/patches"
 for crate in "${crates[@]}"; do
